@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, AsyncMock
@@ -7,6 +8,8 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.patches = [patch.object(runtime, 'STATE', {'busy':True,'output':'new run'}),
             patch.object(runtime, 'ACTIVE', 'context'), patch.object(runtime, 'RUN', 'new'),
+            patch.object(runtime, 'CHAT_TASK', None),
+            patch.object(runtime.launcher, 'ACTIVE', {'context_id':'parent'}),
             patch.object(runtime.launcher, 'snapshot', return_value={'online':True}),
             patch.object(runtime.launcher, 'TOOLS', [{'name':'get_status'}])]
         for p in self.patches:p.start()
@@ -26,7 +29,48 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_tool_request_uses_current_task(self):
         with patch.object(runtime.launcher,'game_operation',new_callable=AsyncMock,return_value={'ok':True}) as call:
             self.assertEqual(await runtime.call_tool(self.context,'get_status',{}),{'ok':True})
-            call.assert_awaited_once_with({'action':'tool','run':'new','tool':'get_status','params':{}})
+            call.assert_awaited_once_with({'action':'tool','run':'new','tool':'get_status','params':{}}, expected=runtime.launcher.ACTIVE)
+
+    async def test_bound_chat_starts_one_lease_and_releases_it_on_turn_end(self):
+        context = SimpleNamespace(id='parent', type=runtime.AgentContextType.USER, agent0=object(), get_data=lambda key:None)
+        stopping = asyncio.Event()
+        release = asyncio.Event()
+
+        async def stop(run):
+            self.assertEqual(run, runtime.RUN)
+            stopping.set()
+            await release.wait()
+
+        async def turn():
+            self.assertEqual(await runtime.call_tool(context, 'list', {}), [{'name':'get_status'}])
+            send.assert_not_awaited()
+            for _ in range(2):
+                await runtime.call_tool(context, 'get_status', {})
+
+        runtime.STATE['busy'] = False
+        with patch.object(runtime.plugins, 'get_plugin_config', return_value={'auto_resume':False}), \
+                patch.object(runtime.launcher, 'game_operation', new_callable=AsyncMock) as send, \
+                patch.object(runtime.launcher, 'stop_game', side_effect=stop):
+            await asyncio.create_task(turn())
+            await asyncio.wait_for(stopping.wait(), 1)
+            self.assertTrue(runtime.STATE['busy'])
+            with self.assertRaisesRegex(ValueError, 'running'):
+                await runtime.call_tool(context, 'get_status', {})
+            operations = [call.args[0] for call in send.await_args_list]
+            self.assertEqual([op['action'] for op in operations], ['begin', 'tool', 'tool'])
+            self.assertEqual({op['run'] for op in operations}, {runtime.RUN})
+            self.assertFalse(operations[0]['auto_resume'])
+            release.set()
+            await asyncio.sleep(0)
+            self.assertFalse(runtime.STATE['busy'])
+            self.assertIsNone(runtime.RUN)
+
+    async def test_unbound_chat_cannot_use_the_bridge(self):
+        context = SimpleNamespace(id='other', type=runtime.AgentContextType.USER, get_data=lambda key:None)
+        with patch.object(runtime.launcher, 'game_operation', new_callable=AsyncMock) as send:
+            with self.assertRaisesRegex(ValueError, 'reconnect'):
+                await runtime.call_tool(context, 'get_status', {})
+            send.assert_not_awaited()
     async def test_stop_revokes_task_before_remote_stop(self):
         async def stopped(run):
             self.assertIsNone(runtime.RUN)

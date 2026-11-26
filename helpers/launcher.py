@@ -234,9 +234,10 @@ async def disconnect(expected=None, uninstall=False):
     return {'ok':True}
 
 
-async def game_operation(operation, session=0):
+async def game_operation(operation, session=0, expected=None):
     connection = ACTIVE
-    if not connection or not snapshot()['online']: raise ValueError('Connect Minecraft first')
+    if not connection or (expected is not None and connection is not expected) or not snapshot()['online']:
+        raise ValueError('Connect Minecraft first')
     result = await request(connection, operation, session=session)
     if ACTIVE is not connection: raise ValueError('Connection changed during the operation')
     return result

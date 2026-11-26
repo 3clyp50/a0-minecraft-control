@@ -5,7 +5,7 @@ from usr.plugins.minecraft_control.helpers.runtime import call_tool
 class MinecraftControl(Tool):
     async def execute(self, tool='list', params=None, **kwargs):
         try:
-            result = await call_tool(self.agent.context, tool, params or {})
+            result = await call_tool(self.agent.context, tool, {} if params is None else params)
             if isinstance(result, dict):
                 from helpers import chat_media
                 for item in result.get('content', []):
